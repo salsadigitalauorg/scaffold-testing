@@ -7,13 +7,52 @@ on:
     branches: [ main ]
 
 jobs:
+  scan-secrets:
+    name: Scan secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks history scan
+        if: ${{ vars.DREVOPS_CI_SKIP_SCAN_SECRETS != '1' }}
+        env:
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          mkdir -p /tmp/artifacts/security-scan
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          install /tmp/gitleaks /usr/local/bin/gitleaks
+          gitleaks git "$GITHUB_WORKSPACE" --redact --no-banner --report-format json --report-path /tmp/artifacts/security-scan/gitleaks-report.json
+
+      - name: Make scripts executable
+        run: chmod +x ./scripts/custom/scan-secrets.sh
+
+      - name: Scan for secrets
+        if: ${{ vars.DREVOPS_CI_SKIP_SCAN_SECRETS != '1' }}
+        run: ./scripts/custom/scan-secrets.sh
+
+      - name: Upload security scan artifacts
+        if: ${{ always() && vars.DREVOPS_CI_SKIP_SCAN_SECRETS != '1' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-scan
+          path: /tmp/artifacts/security-scan
+          if-no-files-found: ignore
+
   test:
     runs-on: ubuntu-latest
+    needs:
+      - scan-secrets
     container:
       image: php:8.3-cli
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
       - name: Install system dependencies
         run: |
@@ -35,10 +74,10 @@ jobs:
           echo "GITHUB_WORKSPACE: $GITHUB_WORKSPACE"
           echo "Current directory: $(pwd)"
           echo "Workspace contents:"
-          ls -la $GITHUB_WORKSPACE
+          ls -la "$GITHUB_WORKSPACE"
           
           # Copy project files to working directory
-          cp -r $GITHUB_WORKSPACE/. .
+          cp -r "$GITHUB_WORKSPACE"/. .
           
           echo "Current directory structure after copy:"
           pwd
@@ -71,4 +110,4 @@ jobs:
             -v \
             --debug \
             --configuration phpunit.xml \
-            tests/Unit/ 
+            tests/Unit/
